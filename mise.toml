@@ -1,0 +1,14 @@
+# Project tools + env for prestashop-mcp (Cursor MCP uses the same paths in ~/.cursor/mcp.json).
+# After `mise activate` / shims, PRESTASHOP_* are available in the shell.
+# https://mise.jdx.dev/environments/#templates
+
+[tools]
+python = "3.14"
+
+[env]
+PRESTASHOP_DOCS_PATH = "{{config_root}}/prestashop-docs"
+PRESTASHOP_DB_PATH = "{{config_root}}/.mcp-cache/prestashop-docs/database.db"
+
+[tasks.prestashop-docs-reindex]
+description = "Pull prestashop-docs + prestashop-mcp ingest_v2 --force (same as: just prestashop-docs-reindex)"
+run = "just prestashop-docs-reindex"
