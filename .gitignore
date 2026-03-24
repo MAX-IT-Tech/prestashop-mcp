@@ -149,6 +149,9 @@ cython_debug/
 # Local MCP data directory (user-specific)
 .mcp/
 
+# Local clone of PrestaShop docs for indexing
+prestashop-docs/
+
 # Temporary files
 *.tmp
 *.bak
@@ -172,6 +175,12 @@ quick_*.sh
 full_*.sh
 VERIFY_*.sh
 answer_*.py
+
+# Keep core automated tests tracked
+!tests/test_query_safety.py
+!tests/test_search_v2.py
+!tests/test_ingest_hooks_search.py
+!tests/test_server_search_tools.py
 
 # Meta documentation (should be in archive/)
 *_CHECKLIST.md

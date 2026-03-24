@@ -3,11 +3,11 @@
 import json
 import logging
 import sqlite3
-from pathlib import Path
 from typing import Dict, List, Optional
 
 from .config import CATEGORIES, DB_PATH, DOCS_PATH
 from .parsers.hooks import parse_hook_file
+from .query_safety import build_fallback_fts_query, normalize_fts_query
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -19,8 +19,7 @@ def create_database():
     cursor = conn.cursor()
 
     # Main documentation table
-    cursor.execute(
-        """
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS prestashop_docs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
@@ -34,23 +33,19 @@ def create_database():
             metadata TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
-    """
-    )
+    """)
 
     # FTS5 full-text search table
-    cursor.execute(
-        """
+    cursor.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS prestashop_docs_fts USING fts5(
             name, title, category, subcategory, origin, location, content,
             content='prestashop_docs',
             content_rowid='id'
         )
-    """
-    )
+    """)
 
     # Specialized hooks table
-    cursor.execute(
-        """
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS hooks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT UNIQUE NOT NULL,
@@ -64,8 +59,7 @@ def create_database():
             doc_id INTEGER,
             FOREIGN KEY(doc_id) REFERENCES prestashop_docs(id)
         )
-    """
-    )
+    """)
 
     # Create indexes
     cursor.execute(
@@ -236,23 +230,35 @@ def search_hooks(
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
-    # Build search query
-    search_query = " OR ".join(queries)
+    normalized_terms = []
+    fallback_terms = []
+    for term in queries:
+        normalized = normalize_fts_query(term)
+        fallback = build_fallback_fts_query(term)
+        if normalized:
+            normalized_terms.append(normalized)
+        if fallback:
+            fallback_terms.append(fallback)
+    search_query = " OR ".join(normalized_terms)
+    fallback_query = " OR ".join(fallback_terms)
+
+    if not search_query and not fallback_query:
+        conn.close()
+        return []
 
     # Build WHERE clause for filters
     where_clauses = ["prestashop_docs_fts MATCH ?"]
-    params = [search_query]
+    filter_params = []
 
     if hook_type:
         where_clauses.append("hooks.type = ?")
-        params.append(hook_type)
+        filter_params.append(hook_type)
 
     if origin:
         where_clauses.append("hooks.origin = ?")
-        params.append(origin)
+        filter_params.append(origin)
 
     where_clause = " AND ".join(where_clauses)
-    params.append(limit)
 
     sql = f"""
         SELECT
@@ -273,28 +279,45 @@ def search_hooks(
         LIMIT ?
     """
 
-    cursor.execute(sql, params)
-    results = []
+    def _run_search(fts_query: str) -> List[Dict]:
+        params = [fts_query, *filter_params, limit]
+        cursor.execute(sql, params)
+        results = []
 
-    for row in cursor.fetchall():
-        results.append(
-            {
-                "name": row["name"],
-                "type": row["type"],
-                "origin": row["origin"],
-                "locations": row["locations"],
-                "description": row["description"],
-                "aliases": json.loads(row["aliases"]) if row["aliases"] else [],
-                "github_refs": (
-                    json.loads(row["github_refs"]) if row["github_refs"] else []
-                ),
-                "path": row["path"],
-                "snippet": row["snippet"],
-            }
-        )
+        for row in cursor.fetchall():
+            results.append(
+                {
+                    "name": row["name"],
+                    "type": row["type"],
+                    "origin": row["origin"],
+                    "locations": row["locations"],
+                    "description": row["description"],
+                    "aliases": json.loads(row["aliases"]) if row["aliases"] else [],
+                    "github_refs": (
+                        json.loads(row["github_refs"]) if row["github_refs"] else []
+                    ),
+                    "path": row["path"],
+                    "snippet": row["snippet"],
+                }
+            )
+        return results
 
-    conn.close()
-    return results
+    try:
+        if search_query:
+            try:
+                return _run_search(search_query)
+            except sqlite3.OperationalError as err:
+                logger.warning("Hook FTS query failed, trying fallback query: %s", err)
+
+        if fallback_query:
+            try:
+                return _run_search(fallback_query)
+            except sqlite3.OperationalError as err:
+                logger.warning("Hook fallback FTS query also failed: %s", err)
+
+        return []
+    finally:
+        conn.close()
 
 
 def get_hook(hook_name: str) -> Optional[Dict]:

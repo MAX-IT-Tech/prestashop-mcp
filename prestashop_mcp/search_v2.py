@@ -1,17 +1,21 @@
 """Search functions for PrestaShop documentation (v2 - all doc types)."""
 
 import json
+import logging
 import sqlite3
 from typing import Dict, List, Optional
 
 from .config import DB_PATH
+from .query_safety import build_fallback_fts_query, normalize_fts_query
+
+logger = logging.getLogger(__name__)
 
 
 def search_documentation(
     query: str,
     doc_type: Optional[str] = None,
     category: Optional[str] = None,
-    limit: int = 10
+    limit: int = 10,
 ) -> List[Dict]:
     """Search all PrestaShop documentation using FTS5.
 
@@ -24,15 +28,17 @@ def search_documentation(
     Returns:
         List of matching documents with metadata
     """
+    normalized_query = normalize_fts_query(query)
+    fallback_query = build_fallback_fts_query(query)
+    if not normalized_query and not fallback_query:
+        return []
+
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
 
-    # Build FTS5 query
-    fts_query = query.replace("'", "''")  # Escape quotes
-
     # Build WHERE clause for filters
     filters = []
-    params = [fts_query]
+    params = []
 
     if doc_type:
         filters.append("d.doc_type = ?")
@@ -68,29 +74,44 @@ def search_documentation(
         LIMIT ?
     """
 
-    params.append(limit)
+    def _run_search(fts_query: str) -> List[Dict]:
+        local_params = [fts_query, *params, limit]
+        cursor.execute(query_sql, local_params)
+        rows = cursor.fetchall()
+        results: List[Dict] = []
+        for row in rows:
+            results.append(
+                {
+                    "name": row[0],
+                    "title": row[1],
+                    "category": row[2],
+                    "subcategory": row[3],
+                    "doc_type": row[4],
+                    "path": row[5],
+                    "origin": row[6],
+                    "location": row[7],
+                    "content": row[8],
+                    "metadata": json.loads(row[9]) if row[9] else {},
+                    "version": row[10],
+                    "snippet": row[11],
+                }
+            )
+        return results
 
     try:
-        cursor.execute(query_sql, params)
-        results = []
+        if normalized_query:
+            try:
+                return _run_search(normalized_query)
+            except sqlite3.OperationalError as err:
+                logger.warning("FTS query failed, trying fallback query: %s", err)
 
-        for row in cursor.fetchall():
-            results.append({
-                "name": row[0],
-                "title": row[1],
-                "category": row[2],
-                "subcategory": row[3],
-                "doc_type": row[4],
-                "path": row[5],
-                "origin": row[6],
-                "location": row[7],
-                "content": row[8],
-                "metadata": json.loads(row[9]) if row[9] else {},
-                "version": row[10],
-                "snippet": row[11]
-            })
+        if fallback_query:
+            try:
+                return _run_search(fallback_query)
+            except sqlite3.OperationalError as err:
+                logger.warning("Fallback FTS query also failed: %s", err)
 
-        return results
+        return []
 
     finally:
         conn.close()
@@ -109,13 +130,16 @@ def get_document(path: str) -> Optional[Dict]:
     cursor = conn.cursor()
 
     try:
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT
                 name, title, category, subcategory, doc_type, path,
                 origin, location, content, metadata, version
             FROM prestashop_docs
             WHERE path = ?
-        """, (path,))
+        """,
+            (path,),
+        )
 
         row = cursor.fetchone()
         if not row:
@@ -132,7 +156,7 @@ def get_document(path: str) -> Optional[Dict]:
             "location": row[7],
             "content": row[8],
             "metadata": json.loads(row[9]) if row[9] else {},
-            "version": row[10]
+            "version": row[10],
         }
 
     finally:
@@ -140,9 +164,7 @@ def get_document(path: str) -> Optional[Dict]:
 
 
 def list_documents(
-    doc_type: Optional[str] = None,
-    category: Optional[str] = None,
-    limit: int = 50
+    doc_type: Optional[str] = None, category: Optional[str] = None, limit: int = 50
 ) -> List[Dict]:
     """List documents with optional filters.
 
@@ -189,14 +211,16 @@ def list_documents(
         results = []
 
         for row in cursor.fetchall():
-            results.append({
-                "name": row[0],
-                "title": row[1],
-                "category": row[2],
-                "subcategory": row[3],
-                "doc_type": row[4],
-                "path": row[5]
-            })
+            results.append(
+                {
+                    "name": row[0],
+                    "title": row[1],
+                    "category": row[2],
+                    "subcategory": row[3],
+                    "doc_type": row[4],
+                    "path": row[5],
+                }
+            )
 
         return results
 
@@ -249,7 +273,7 @@ def get_stats() -> Dict:
             "by_type": by_type,
             "by_category": by_category,
             "domain_references": domain_refs,
-            "components": components
+            "components": components,
         }
 
     finally:
