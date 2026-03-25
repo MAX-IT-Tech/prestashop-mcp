@@ -4,8 +4,8 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from ..config import DOC_TYPES, DOCS_PATH
 from .base_parser import BaseParser
-from ..config import DOCS_PATH, DOC_TYPES
 
 
 class DomainReferenceParser(BaseParser):
@@ -82,7 +82,9 @@ class DomainReferenceParser(BaseParser):
         title = frontmatter.get("title", file_path.stem.replace("-", " ").title())
 
         # Resolve includes and extract commands/queries
-        resolved_content, references = self._resolve_includes(markdown_content, file_path)
+        resolved_content, references = self._resolve_includes(
+            markdown_content, file_path
+        )
 
         if not references:
             # No references found, skip this file
@@ -248,23 +250,26 @@ class DomainReferenceParser(BaseParser):
             description = lines[1].strip("_").strip()
 
         # Find the table with command/query details
-        in_table = False
         for i, line in enumerate(lines):
             if "constructor parameters" in line.lower():
                 # Next few lines might contain the parameters
                 # Look for <ul><li> format
-                param_match = re.findall(r"<li>`([^`]+)`</li>", " ".join(lines[i:i+5]))
+                param_match = re.findall(
+                    r"<li>`([^`]+)`</li>", " ".join(lines[i : i + 5])
+                )
                 parameters = param_match
 
             if "handler class" in line.lower():
                 # Extract handler class
-                handler_match = re.search(r"`([^`]+Handler[^`]*)`", " ".join(lines[i:i+3]))
+                handler_match = re.search(
+                    r"`([^`]+Handler[^`]*)`", " ".join(lines[i : i + 3])
+                )
                 if handler_match:
                     handler_class = handler_match.group(1)
 
             if "return type" in line.lower():
                 # Extract return type
-                return_match = re.search(r"`([^`]+)`", " ".join(lines[i:i+3]))
+                return_match = re.search(r"`([^`]+)`", " ".join(lines[i : i + 3]))
                 if return_match:
                     return_type = return_match.group(1)
 

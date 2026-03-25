@@ -2,10 +2,10 @@
 
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
+from ..config import DOC_TYPES, DOCS_PATH
 from .base_parser import BaseParser
-from ..config import DOCS_PATH, DOC_TYPES
 
 
 class ComponentParser(BaseParser):
@@ -209,11 +209,19 @@ class ComponentParser(BaseParser):
 
             if in_content:
                 # Stop at next header, table, or code block
-                if stripped.startswith("#") or stripped.startswith("|") or stripped.startswith("```"):
+                if (
+                    stripped.startswith("#")
+                    or stripped.startswith("|")
+                    or stripped.startswith("```")
+                ):
                     break
 
                 # Stop at lists or special markers
-                if stripped.startswith("-") or stripped.startswith("*") or stripped.startswith("##"):
+                if (
+                    stripped.startswith("-")
+                    or stripped.startswith("*")
+                    or stripped.startswith("##")
+                ):
                     if description_lines:  # Only break if we have content
                         break
 
@@ -248,7 +256,11 @@ class ComponentParser(BaseParser):
             stripped = line.strip()
 
             # Detect start of options section
-            if re.search(r"(type\s+options|available\s+options|properties)", stripped, re.IGNORECASE):
+            if re.search(
+                r"(type\s+options|available\s+options|properties)",
+                stripped,
+                re.IGNORECASE,
+            ):
                 in_table = True
                 continue
 
@@ -261,7 +273,9 @@ class ComponentParser(BaseParser):
                 if "|" in stripped and not table_headers:
                     # Extract column names
                     cols = [c.strip() for c in stripped.split("|")]
-                    table_headers = [c for c in cols if c and c != ":" and "---" not in c]
+                    table_headers = [
+                        c for c in cols if c and c != ":" and "---" not in c
+                    ]
                     continue
 
                 # Skip separator line
@@ -278,11 +292,19 @@ class ComponentParser(BaseParser):
                             "name": cols[0] if len(cols) > 0 else "",
                             "type": cols[1] if len(cols) > 1 else "",
                             "default": cols[2] if len(cols) > 2 else "",
-                            "description": cols[3] if len(cols) > 3 else cols[2] if len(cols) == 3 else "",
+                            "description": (
+                                cols[3]
+                                if len(cols) > 3
+                                else cols[2]
+                                if len(cols) == 3
+                                else ""
+                            ),
                         }
 
                         # Clean up the option data
-                        option = {k: v.replace("**", "").strip() for k, v in option.items()}
+                        option = {
+                            k: v.replace("**", "").strip() for k, v in option.items()
+                        }
 
                         if option["name"]:  # Only add if has a name
                             options.append(option)
@@ -304,14 +326,15 @@ class ComponentParser(BaseParser):
         """
         # Look for "Reference:" line with GitHub link
         ref_match = re.search(
-            r"[-*\s]*Reference:\s*\[.+?\]\((https://github\.com/[^)]+)\)",
-            markdown
+            r"[-*\s]*Reference:\s*\[.+?\]\((https://github\.com/[^)]+)\)", markdown
         )
         if ref_match:
             return ref_match.group(1)
 
         # Look for any GitHub link in markdown
-        github_match = re.search(r"(https://github\.com/PrestaShop/PrestaShop/[^\s\)]+)", markdown)
+        github_match = re.search(
+            r"(https://github\.com/PrestaShop/PrestaShop/[^\s\)]+)", markdown
+        )
         if github_match:
             return github_match.group(1)
 

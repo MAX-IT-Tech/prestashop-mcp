@@ -7,9 +7,9 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, cast
 
-from .config import CATEGORIES, DB_PATH, DOCS_PATH, INDEXING_CONFIG, DOC_TYPES
+from .config import CATEGORIES, DB_PATH, DOC_TYPES, DOCS_PATH, INDEXING_CONFIG
 from .parsers.base_parser import ParserRegistry
 
 logging.basicConfig(level=logging.INFO)
@@ -230,7 +230,8 @@ def should_skip_file(file_path: Path) -> bool:
     path_str = str(file_path)
 
     # Check skip patterns from config
-    for pattern in INDEXING_CONFIG["skip_patterns"]:
+    skip_patterns = cast(List[str], INDEXING_CONFIG["skip_patterns"])
+    for pattern in skip_patterns:
         # Convert glob pattern to simple check
         pattern_simple = pattern.replace("**/", "").replace("/**", "")
         if pattern_simple in path_str:
@@ -495,11 +496,11 @@ def index_documentation_v2(force: bool = False) -> int:
 
     # Create parser registry and register parsers
     # Order matters: more specific parsers first, general parser last
-    from .parsers.hooks import HookParser
-    from .parsers.domain_reference_parser import DomainReferenceParser
     from .parsers.component_parser import ComponentParser
-    from .parsers.guide_parser import GuideParser
+    from .parsers.domain_reference_parser import DomainReferenceParser
     from .parsers.general_parser import GeneralParser
+    from .parsers.guide_parser import GuideParser
+    from .parsers.hooks import HookParser
 
     parser_registry = ParserRegistry()
     parser_registry.register(HookParser())  # Most specific
@@ -513,7 +514,7 @@ def index_documentation_v2(force: bool = False) -> int:
 
     # Calculate total
     total = sum(category_counts.values())
-    logger.info(f"\n=== Indexing Complete ===")
+    logger.info("\n=== Indexing Complete ===")
     logger.info(f"Total documents indexed: {total}")
     for category, count in sorted(category_counts.items()):
         logger.info(f"  {category}: {count}")
