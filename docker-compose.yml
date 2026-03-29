@@ -1,4 +1,4 @@
-version: '3.8'
+version: "3.8"
 
 services:
   prestashop-mcp:
@@ -15,10 +15,13 @@ services:
       PRESTASHOP_HOST: 0.0.0.0
       PRESTASHOP_PORT: 8765
 
-      # Documentation configuration
-      PRESTASHOP_DOCS_PATH: /app/prestashop-docs  # Use baked-in docs
-      PRESTASHOP_DB_PATH: /app/database.db        # Use baked-in database
-      PRESTASHOP_AUTO_FETCH: "true"
+      # Multi-branch git index (see PRESTASHOP_REPOS_BASE_DIR, PRESTASHOP_KNOWN_BRANCHES)
+      PRESTASHOP_DB_PATH: /app/database.db
+      # Entrypoint already runs incremental ingest; avoid duplicate fetch on server boot
+      PRESTASHOP_USE_GIT_INDEX: "0"
+      PRESTASHOP_REPOS_BASE_DIR: /app/repos
+      # Optional: pin default branch for MCP tools (must be indexed)
+      # PS_DEFAULT_VERSION: "9.x"
 
     # Optional: Mount local documentation for development
     # volumes:

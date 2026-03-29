@@ -22,13 +22,13 @@ PrestaShop is a comprehensive e-commerce platform with 647+ hooks, complex compo
 
 ### vs. Official PrestaShop Documentation
 
-| Feature | Official Docs Website | This (PrestaShop MCP) |
-|---------|----------------------|----------------------|
-| **Access** | Online only | **Local + Offline** |
-| **Speed** | Network-dependent | **Instant (<50ms)** |
-| **Search** | Web search | **SQLite FTS5 full-text** |
-| **AI Integration** | Manual lookup | **Direct MCP integration** |
-| **Customization** | Fixed | **Add your own docs** |
+| Feature            | Official Docs Website | This (PrestaShop MCP)      |
+| ------------------ | --------------------- | -------------------------- |
+| **Access**         | Online only           | **Local + Offline**        |
+| **Speed**          | Network-dependent     | **Instant (<50ms)**        |
+| **Search**         | Web search            | **SQLite FTS5 full-text**  |
+| **AI Integration** | Manual lookup         | **Direct MCP integration** |
+| **Customization**  | Fixed                 | **Add your own docs**      |
 
 ## ✨ Features
 
@@ -41,6 +41,18 @@ PrestaShop is a comprehensive e-commerce platform with 647+ hooks, complex compo
 - 📖 **Rich Documentation** - Full syntax, parameters, examples, and metadata
 - 🔍 **Smart Search** - Full-text search with type, category, and origin filtering
 - 🌐 **Multiple Transports** - STDIO (local), HTTP, or SSE (remote deployment)
+
+### Multi-version official docs (9.x / 8.x / 1.7.x)
+
+The server can index upstream [PrestaShop/docs](https://github.com/PrestaShop/docs) branches into one SQLite database with per-branch isolation. Use the **operator CLI** (separate from the MCP entrypoint):
+
+```bash
+prestashop-mcp-manage index              # clone/index configured branches
+prestashop-mcp-manage status             # list sources + doc counts
+prestashop-mcp-manage set-default 9.x      # default branch for tools (no reindex)
+```
+
+Relevant environment variables: `PRESTASHOP_DB_PATH`, `PRESTASHOP_REPOS_BASE_DIR`, `PRESTASHOP_KNOWN_BRANCHES`, `PRESTASHOP_OFFICIAL_REPO`, `PS_DEFAULT_VERSION`, `PRESTASHOP_USE_GIT_INDEX`. MCP tools accept an optional `version` parameter (branch label); `list_available_versions` lists what is indexed locally.
 
 ## 📦 Installation
 
@@ -59,6 +71,7 @@ docker compose up -d
 ```
 
 The wrapper script automatically:
+
 - Builds the Docker image if missing
 - Handles documentation mounting or auto-fetching
 - Configures STDIO transport for MCP clients
@@ -87,6 +100,7 @@ The MCP server requires access to the [PrestaShop official documentation](https:
 ### Docker Setup (Automatic)
 
 **Docker automatically handles documentation:**
+
 - On first run, it clones the PrestaShop docs repository
 - Documentation is baked into the Docker image during build
 - No manual setup needed!
@@ -129,6 +143,7 @@ The server looks for documentation in this order:
 ### First Run Indexing
 
 **On first run, the server will:**
+
 1. Locate the PrestaShop documentation repository
 2. Parse and index 1,095+ markdown files
 3. Extract metadata (hooks, components, APIs, guides)
@@ -138,6 +153,7 @@ The server looks for documentation in this order:
 **Indexing takes ~30-60 seconds** on first run, then uses the cached database for instant startup.
 
 **Force reindexing:**
+
 ```bash
 # Local installation
 python -m prestashop_mcp.ingest_v2 --force
@@ -164,6 +180,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) o
 ```
 
 **Docker Installation (using wrapper script):**
+
 ```json
 {
   "mcpServers": {
@@ -175,6 +192,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) o
 ```
 
 **Docker Installation (HTTP transport):**
+
 ```json
 {
   "prestashop": {
@@ -249,40 +267,49 @@ Once configured, your AI assistant has access to 7 specialized tools:
 ### Documentation Tools
 
 #### 1. `search_prestashop_docs(query, doc_type, category)`
+
 Search ALL PrestaShop documentation using full-text search.
 
 **Parameters:**
+
 - `query` - Search terms
 - `doc_type` - Filter by: hook, guide, tutorial, api, component, etc.
 - `category` - Filter by: basics, development, modules, themes, etc.
 
 **Example:**
+
 ```
 "Search PrestaShop docs for module development"
 "Find installation guides for Mac"
 ```
 
 #### 2. `get_prestashop_doc(path)`
+
 Get the full content of a specific documentation file.
 
 **Example:**
+
 ```
 "Get the Mac installation guide"
 ```
 
 #### 3. `list_prestashop_docs(doc_type, category)`
+
 List available documentation files with optional filters.
 
 **Example:**
+
 ```
 "List all PrestaShop guides"
 "Show me all tutorial documents"
 ```
 
 #### 4. `get_prestashop_stats()`
+
 Get statistics about the indexed documentation.
 
 **Example:**
+
 ```
 "Show me PrestaShop documentation statistics"
 ```
@@ -290,25 +317,31 @@ Get statistics about the indexed documentation.
 ### Hook Tools
 
 #### 5. `search_prestashop_hooks(queries, hook_type, origin)`
+
 Search PrestaShop hooks specifically.
 
 **Example:**
+
 ```
 "Find all hooks related to products"
 ```
 
 #### 6. `get_prestashop_hook(hook_name)`
+
 Get complete documentation for a specific hook.
 
 **Example:**
+
 ```
 "Show me the displayHeader hook"
 ```
 
 #### 7. `list_prestashop_hooks(hook_type, origin)`
+
 List all hooks organized by type and origin.
 
 **Example:**
+
 ```
 "List all display hooks"
 ```
@@ -318,37 +351,44 @@ List all hooks organized by type and origin.
 Try asking your AI assistant:
 
 **Installation & Setup:**
+
 - "How do I install PrestaShop locally on Mac?"
 - "What are the system requirements for PrestaShop?"
 - "Show me the Docker installation guide"
 
 **Module Development:**
+
 - "How do I create a PrestaShop module?"
 - "Search for module development tutorials"
 - "What's the module structure in PrestaShop?"
 
 **Theme Development:**
+
 - "How do I develop a PrestaShop theme?"
 - "Show me Twig template documentation"
 - "Find theme development guides"
 
 **Hooks:**
+
 - "Show me documentation for the displayHeader hook"
 - "Find all hooks related to products"
 - "List all display hooks"
 - "How does the actionProductAdd hook work?"
 
 **Components & Architecture:**
+
 - "What UI components are available in PrestaShop?"
 - "Show me form types documentation"
 - "Explain the CQRS pattern in PrestaShop"
 
 **APIs:**
+
 - "How do I use the PrestaShop Admin API?"
 - "Show me webservice documentation"
 - "Find API endpoint references"
 
 **General:**
+
 - "Show me PrestaShop documentation statistics"
 - "List all available guides"
 - "Search for deployment documentation"

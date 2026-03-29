@@ -3,11 +3,14 @@
 import json
 import logging
 import sqlite3
+from pathlib import Path
 from typing import Dict, List, Optional
 
-from .config import CATEGORIES, DB_PATH, DOCS_PATH
+from .config import CATEGORIES, DB_PATH, DOC_TYPES, DOCS_PATH
+from .ingest_v2 import _apply_schema_migrations, create_database_v2, migrate_database
 from .parsers.hooks import parse_hook_file
 from .query_safety import build_fallback_fts_query, normalize_fts_query
+from .version_resolver import resolve_source_id
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -110,8 +113,21 @@ def index_hooks(force: bool = False) -> int:
     hook_files = list(hooks_path.glob("*.md"))
     logger.info(f"Found {len(hook_files)} hook files to index")
 
+    create_database_v2()
+    migrate_database()
+    _apply_schema_migrations()
+
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id FROM doc_sources WHERE version = 'legacy'",
+    )
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        logger.error("doc_sources legacy row missing; cannot index hooks.")
+        return 0
+    legacy_id = int(row[0])
 
     indexed_count = 0
 
@@ -126,8 +142,9 @@ def index_hooks(force: bool = False) -> int:
             cursor.execute(
                 """
                 INSERT INTO prestashop_docs (
-                    name, title, category, subcategory, path, origin, location, content, metadata
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    name, title, category, subcategory, path, origin, location, content,
+                    metadata, doc_type, version, source_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
                 (
                     hook_data["name"],
@@ -145,6 +162,9 @@ def index_hooks(force: bool = False) -> int:
                             "code_examples": hook_data["code_examples"],
                         }
                     ),
+                    DOC_TYPES["hook"],
+                    "",
+                    legacy_id,
                 ),
             )
 
@@ -154,8 +174,8 @@ def index_hooks(force: bool = False) -> int:
             cursor.execute(
                 """
                 INSERT INTO prestashop_docs_fts (
-                    rowid, name, title, category, subcategory, origin, location, content
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    rowid, name, title, category, subcategory, doc_type, origin, location, content
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
                 (
                     doc_id,
@@ -163,6 +183,7 @@ def index_hooks(force: bool = False) -> int:
                     hook_data["name"],
                     "hooks",
                     hook_data["type"],
+                    DOC_TYPES["hook"],
                     hook_data["origin"],
                     hook_data["locations"],
                     hook_data["content"],
@@ -172,12 +193,22 @@ def index_hooks(force: bool = False) -> int:
             # Insert into hooks table
             cursor.execute(
                 """
-                INSERT OR REPLACE INTO hooks (
-                    name, type, origin, locations, description, aliases,
+                INSERT INTO hooks (
+                    source_id, name, type, origin, locations, description, aliases,
                     github_refs, code_examples, doc_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source_id, name) DO UPDATE SET
+                    type = excluded.type,
+                    origin = excluded.origin,
+                    locations = excluded.locations,
+                    description = excluded.description,
+                    aliases = excluded.aliases,
+                    github_refs = excluded.github_refs,
+                    code_examples = excluded.code_examples,
+                    doc_id = excluded.doc_id
             """,
                 (
+                    legacy_id,
                     hook_data["name"],
                     hook_data["type"],
                     hook_data["origin"],
@@ -211,6 +242,8 @@ def search_hooks(
     hook_type: Optional[str] = None,
     origin: Optional[str] = None,
     limit: int = 10,
+    version: Optional[str] = None,
+    db_path: Optional[Path] = None,
 ) -> List[Dict]:
     """Search PrestaShop hooks using FTS5.
 
@@ -226,7 +259,9 @@ def search_hooks(
     if not queries:
         return []
 
-    conn = sqlite3.connect(DB_PATH)
+    path_db = db_path or DB_PATH
+    source_id = resolve_source_id(version, db_path=path_db)
+    conn = sqlite3.connect(path_db)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
@@ -247,8 +282,12 @@ def search_hooks(
         return []
 
     # Build WHERE clause for filters
-    where_clauses = ["prestashop_docs_fts MATCH ?"]
-    filter_params = []
+    where_clauses = [
+        "prestashop_docs_fts MATCH ?",
+        "hooks.source_id = ?",
+        "prestashop_docs.source_id = ?",
+    ]
+    filter_params: List = [source_id, source_id]
 
     if hook_type:
         where_clauses.append("hooks.type = ?")
@@ -320,16 +359,24 @@ def search_hooks(
         conn.close()
 
 
-def get_hook(hook_name: str) -> Optional[Dict]:
+def get_hook(
+    hook_name: str,
+    version: Optional[str] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict]:
     """Get complete documentation for a specific hook.
 
     Args:
         hook_name: Name of the hook
+        version: Upstream branch label; None uses default indexed branch
+        db_path: Optional SQLite path
 
     Returns:
         Hook documentation dict or None if not found
     """
-    conn = sqlite3.connect(DB_PATH)
+    path_db = db_path or DB_PATH
+    source_id = resolve_source_id(version, db_path=path_db)
+    conn = sqlite3.connect(path_db)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
@@ -341,9 +388,9 @@ def get_hook(hook_name: str) -> Optional[Dict]:
             prestashop_docs.path
         FROM hooks
         JOIN prestashop_docs ON hooks.doc_id = prestashop_docs.id
-        WHERE hooks.name = ?
+        WHERE hooks.name = ? AND hooks.source_id = ?
     """,
-        (hook_name,),
+        (hook_name, source_id),
     )
 
     row = cursor.fetchone()
@@ -369,23 +416,30 @@ def get_hook(hook_name: str) -> Optional[Dict]:
 
 
 def list_hooks(
-    hook_type: Optional[str] = None, origin: Optional[str] = None
+    hook_type: Optional[str] = None,
+    origin: Optional[str] = None,
+    version: Optional[str] = None,
+    db_path: Optional[Path] = None,
 ) -> List[Dict]:
     """List all hooks with optional filters.
 
     Args:
         hook_type: Filter by type (display, action)
         origin: Filter by origin (core, module, theme)
+        version: Upstream branch label; None uses default indexed branch
+        db_path: Optional SQLite path
 
     Returns:
         List of hooks
     """
-    conn = sqlite3.connect(DB_PATH)
+    path_db = db_path or DB_PATH
+    source_id = resolve_source_id(version, db_path=path_db)
+    conn = sqlite3.connect(path_db)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
-    where_clauses = []
-    params = []
+    where_clauses = ["source_id = ?"]
+    params: List = [source_id]
 
     if hook_type:
         where_clauses.append("type = ?")
@@ -395,7 +449,7 @@ def list_hooks(
         where_clauses.append("origin = ?")
         params.append(origin)
 
-    where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+    where_clause = f"WHERE {' AND '.join(where_clauses)}"
 
     cursor.execute(
         f"""

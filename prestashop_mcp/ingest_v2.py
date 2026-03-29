@@ -7,9 +7,11 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Dict, List, cast
+from typing import Any, Dict, List, Optional, cast
 
 from .config import CATEGORIES, DB_PATH, DOC_TYPES, DOCS_PATH, INDEXING_CONFIG
+from .migrations import apply_migrations
+from .migrations.migration_002_multi_version import LEGACY_VERSION_KEY
 from .parsers.base_parser import ParserRegistry
 
 logging.basicConfig(level=logging.INFO)
@@ -51,11 +53,11 @@ def create_database_v2():
         )
     """)
 
-    # Specialized hooks table (backward compatibility)
+    # Specialized hooks table (backward compatibility); multi-version shape after migration
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS hooks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
+            name TEXT NOT NULL,
             type TEXT NOT NULL,
             origin TEXT NOT NULL,
             locations TEXT NOT NULL,
@@ -192,6 +194,204 @@ def migrate_database():
         conn.close()
 
 
+def _apply_schema_migrations() -> None:
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        apply_migrations(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _get_legacy_source_id(cursor: sqlite3.Cursor) -> int:
+    cursor.execute(
+        "SELECT id FROM doc_sources WHERE version = ?",
+        (LEGACY_VERSION_KEY,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise RuntimeError(
+            "doc_sources missing legacy row; run migrations before indexing."
+        )
+    return int(row[0])
+
+
+def delete_document_bundle(cursor: sqlite3.Cursor, doc_id: int) -> None:
+    """Remove a document row and dependent FTS/satellite rows."""
+    cursor.execute("DELETE FROM hooks WHERE doc_id = ?", (doc_id,))
+    cursor.execute("DELETE FROM domain_references WHERE doc_id = ?", (doc_id,))
+    cursor.execute("DELETE FROM components WHERE doc_id = ?", (doc_id,))
+    cursor.execute("DELETE FROM api_resources WHERE doc_id = ?", (doc_id,))
+    cursor.execute("DELETE FROM prestashop_docs_fts WHERE rowid = ?", (doc_id,))
+    cursor.execute("DELETE FROM prestashop_docs WHERE id = ?", (doc_id,))
+
+
+def insert_parsed_document(
+    cursor: sqlite3.Cursor,
+    parsed_data: Dict[str, Any],
+    category_name: str,
+    source_id: int,
+    *,
+    file_mtime: Optional[float] = None,
+    file_hash: Optional[str] = None,
+) -> int:
+    """Insert prestashop_docs + FTS + specialized tables; return new doc_id."""
+    cursor.execute(
+        """
+        INSERT INTO prestashop_docs (
+            name, title, category, subcategory, doc_type, path,
+            origin, location, content, metadata, version, source_id,
+            file_mtime, file_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            parsed_data.get("name", ""),
+            parsed_data.get("title", ""),
+            parsed_data.get("category", category_name),
+            parsed_data.get("subcategory", ""),
+            parsed_data.get("doc_type", DOC_TYPES["general"]),
+            parsed_data.get("path", ""),
+            parsed_data.get("origin", ""),
+            parsed_data.get("location", ""),
+            parsed_data.get("content", ""),
+            json.dumps(parsed_data.get("metadata", {})),
+            parsed_data.get("version", ""),
+            source_id,
+            file_mtime,
+            file_hash,
+        ),
+    )
+
+    doc_id = cursor.lastrowid
+    if doc_id is None:
+        raise RuntimeError("INSERT into prestashop_docs did not set lastrowid")
+
+    cursor.execute(
+        """
+        INSERT INTO prestashop_docs_fts (
+            rowid, name, title, category, subcategory, doc_type,
+            origin, location, content
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            doc_id,
+            parsed_data.get("name", ""),
+            parsed_data.get("title", ""),
+            parsed_data.get("category", category_name),
+            parsed_data.get("subcategory", ""),
+            parsed_data.get("doc_type", DOC_TYPES["general"]),
+            parsed_data.get("origin", ""),
+            parsed_data.get("location", ""),
+            parsed_data.get("content", ""),
+        ),
+    )
+
+    doc_type = parsed_data.get("doc_type", "")
+    metadata = parsed_data.get("metadata", {})
+
+    if doc_type == DOC_TYPES["reference"] and "references" in metadata:
+        entity = metadata.get("entity", "")
+        references = metadata.get("references", [])
+
+        for ref in references:
+            try:
+                cursor.execute(
+                    """
+                    INSERT INTO domain_references (
+                        entity, name, type, description, parameters,
+                        code_examples, doc_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        entity,
+                        ref.get("name", ""),
+                        ref.get("type", "command"),
+                        ref.get("description", ""),
+                        json.dumps(ref.get("parameters", [])),
+                        json.dumps([]),
+                        doc_id,
+                    ),
+                )
+            except Exception as e:
+                logger.error(
+                    "Error inserting domain reference %s: %s",
+                    ref.get("name", ""),
+                    e,
+                )
+
+    if doc_type == DOC_TYPES["component"]:
+        component_type = metadata.get("component_type", "component")
+        options = metadata.get("options", [])
+
+        try:
+            cursor.execute(
+                """
+                INSERT INTO components (
+                    component_type, name, category, description,
+                    options, code_examples, doc_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+                (
+                    component_type,
+                    parsed_data.get("name", ""),
+                    parsed_data.get("category", ""),
+                    metadata.get("description", ""),
+                    json.dumps(options),
+                    json.dumps(metadata.get("code_examples", [])),
+                    doc_id,
+                ),
+            )
+        except Exception as e:
+            logger.error(
+                "Error inserting component %s: %s",
+                parsed_data.get("name", ""),
+                e,
+            )
+
+    if doc_type == DOC_TYPES["hook"]:
+        hook_type = metadata.get("type", "unknown")
+        locations = parsed_data.get("location", "")
+        description = metadata.get("description", "")
+        try:
+            cursor.execute(
+                """
+                INSERT INTO hooks (
+                    source_id, name, type, origin, locations, description, aliases,
+                    github_refs, code_examples, doc_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source_id, name) DO UPDATE SET
+                    type = excluded.type,
+                    origin = excluded.origin,
+                    locations = excluded.locations,
+                    description = excluded.description,
+                    aliases = excluded.aliases,
+                    github_refs = excluded.github_refs,
+                    code_examples = excluded.code_examples,
+                    doc_id = excluded.doc_id
+                """,
+                (
+                    source_id,
+                    parsed_data.get("name", ""),
+                    hook_type,
+                    parsed_data.get("origin", "unknown"),
+                    locations,
+                    description,
+                    json.dumps(metadata.get("aliases", [])),
+                    json.dumps(metadata.get("github_refs", [])),
+                    json.dumps(metadata.get("code_examples", [])),
+                    doc_id,
+                ),
+            )
+        except Exception as e:
+            logger.error(
+                "Error inserting hook row %s: %s",
+                parsed_data.get("name", ""),
+                e,
+            )
+
+    return doc_id
+
+
 def clear_database_v2():
     """Clear all data from database tables."""
     conn = sqlite3.connect(DB_PATH)
@@ -266,6 +466,7 @@ def index_all_documentation(
 
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
+    legacy_source_id = _get_legacy_source_id(cursor)
 
     category_counts = {}
     total_indexed = 0
@@ -296,147 +497,12 @@ def index_all_documentation(
                 if not parsed_data:
                     continue
 
-                # Insert into main docs table
-                cursor.execute(
-                    """
-                    INSERT INTO prestashop_docs (
-                        name, title, category, subcategory, doc_type, path,
-                        origin, location, content, metadata, version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                    (
-                        parsed_data.get("name", ""),
-                        parsed_data.get("title", ""),
-                        parsed_data.get("category", category_name),
-                        parsed_data.get("subcategory", ""),
-                        parsed_data.get("doc_type", DOC_TYPES["general"]),
-                        parsed_data.get("path", ""),
-                        parsed_data.get("origin", ""),
-                        parsed_data.get("location", ""),
-                        parsed_data.get("content", ""),
-                        json.dumps(parsed_data.get("metadata", {})),
-                        parsed_data.get("version", ""),
-                    ),
+                insert_parsed_document(
+                    cursor,
+                    parsed_data,
+                    category_name,
+                    legacy_source_id,
                 )
-
-                doc_id = cursor.lastrowid
-
-                # Insert into FTS5
-                cursor.execute(
-                    """
-                    INSERT INTO prestashop_docs_fts (
-                        rowid, name, title, category, subcategory, doc_type,
-                        origin, location, content
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                    (
-                        doc_id,
-                        parsed_data.get("name", ""),
-                        parsed_data.get("title", ""),
-                        parsed_data.get("category", category_name),
-                        parsed_data.get("subcategory", ""),
-                        parsed_data.get("doc_type", DOC_TYPES["general"]),
-                        parsed_data.get("origin", ""),
-                        parsed_data.get("location", ""),
-                        parsed_data.get("content", ""),
-                    ),
-                )
-
-                # Insert into specialized tables based on doc_type
-                doc_type = parsed_data.get("doc_type", "")
-                metadata = parsed_data.get("metadata", {})
-
-                # Populate domain_references table for CQRS references
-                if doc_type == DOC_TYPES["reference"] and "references" in metadata:
-                    entity = metadata.get("entity", "")
-                    references = metadata.get("references", [])
-
-                    for ref in references:
-                        try:
-                            cursor.execute(
-                                """
-                                INSERT INTO domain_references (
-                                    entity, name, type, description, parameters,
-                                    code_examples, doc_id
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """,
-                                (
-                                    entity,
-                                    ref.get("name", ""),
-                                    ref.get("type", "command"),
-                                    ref.get("description", ""),
-                                    json.dumps(ref.get("parameters", [])),
-                                    json.dumps(
-                                        []
-                                    ),  # Code examples per reference not extracted yet
-                                    doc_id,
-                                ),
-                            )
-                        except Exception as e:
-                            logger.error(
-                                f"Error inserting domain reference {ref.get('name', '')}: {e}"
-                            )
-
-                # Populate components table for form types, grid columns, etc.
-                if doc_type == DOC_TYPES["component"]:
-                    component_type = metadata.get("component_type", "component")
-                    options = metadata.get("options", [])
-
-                    try:
-                        cursor.execute(
-                            """
-                            INSERT INTO components (
-                                component_type, name, category, description,
-                                options, code_examples, doc_id
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
-                            (
-                                component_type,
-                                parsed_data.get("name", ""),
-                                parsed_data.get("category", ""),
-                                metadata.get("description", ""),
-                                json.dumps(options),
-                                json.dumps(metadata.get("code_examples", [])),
-                                doc_id,
-                            ),
-                        )
-                    except Exception as e:
-                        logger.error(
-                            f"Error inserting component {parsed_data.get('name', '')}: {e}"
-                        )
-
-                # Hook MCP tools (list/search/get_prestashop_hook) read `hooks`;
-                # keep rows aligned with prestashop_docs hook entries.
-                if doc_type == DOC_TYPES["hook"]:
-                    hook_type = metadata.get("type", "unknown")
-                    locations = parsed_data.get("location", "")
-                    description = metadata.get("description", "")
-                    try:
-                        cursor.execute(
-                            """
-                            INSERT OR REPLACE INTO hooks (
-                                name, type, origin, locations, description, aliases,
-                                github_refs, code_examples, doc_id
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                parsed_data.get("name", ""),
-                                hook_type,
-                                parsed_data.get("origin", "unknown"),
-                                locations,
-                                description,
-                                json.dumps(metadata.get("aliases", [])),
-                                json.dumps(metadata.get("github_refs", [])),
-                                json.dumps(metadata.get("code_examples", [])),
-                                doc_id,
-                            ),
-                        )
-                    except Exception as e:
-                        logger.error(
-                            "Error inserting hook row %s: %s",
-                            parsed_data.get("name", ""),
-                            e,
-                        )
 
                 indexed_count += 1
                 total_indexed += 1
@@ -477,6 +543,7 @@ def index_documentation_v2(force: bool = False) -> int:
     # Create/migrate database
     create_database_v2()
     migrate_database()
+    _apply_schema_migrations()
 
     # Clear if force re-index
     if force:

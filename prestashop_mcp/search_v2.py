@@ -3,10 +3,12 @@
 import json
 import logging
 import sqlite3
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from .config import DB_PATH
 from .query_safety import build_fallback_fts_query, normalize_fts_query
+from .version_resolver import resolve_source_id
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +18,8 @@ def search_documentation(
     doc_type: Optional[str] = None,
     category: Optional[str] = None,
     limit: int = 10,
+    version: Optional[str] = None,
+    db_path: Optional[Path] = None,
 ) -> List[Dict]:
     """Search all PrestaShop documentation using FTS5.
 
@@ -24,6 +28,8 @@ def search_documentation(
         doc_type: Filter by document type (hook, guide, tutorial, api, etc.)
         category: Filter by category (basics, development, modules, etc.)
         limit: Maximum number of results
+        version: Upstream docs branch (e.g. ``9.x``, ``8.x``); None uses indexed default
+        db_path: Optional SQLite path (defaults to configured DB_PATH)
 
     Returns:
         List of matching documents with metadata
@@ -33,12 +39,15 @@ def search_documentation(
     if not normalized_query and not fallback_query:
         return []
 
-    conn = sqlite3.connect(DB_PATH)
+    path = db_path or DB_PATH
+    source_id = resolve_source_id(version, db_path=path)
+
+    conn = sqlite3.connect(path)
     cursor = conn.cursor()
 
     # Build WHERE clause for filters
-    filters = []
-    params = []
+    filters = ["d.source_id = ?"]
+    params: List = [source_id]
 
     if doc_type:
         filters.append("d.doc_type = ?")
@@ -117,16 +126,24 @@ def search_documentation(
         conn.close()
 
 
-def get_document(path: str) -> Optional[Dict]:
+def get_document(
+    path: str,
+    version: Optional[str] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict]:
     """Get a specific document by path.
 
     Args:
         path: Document path (e.g., 'basics/installation/system-requirements.md')
+        version: Upstream branch label; None uses default indexed branch
+        db_path: Optional SQLite path
 
     Returns:
         Document data or None if not found
     """
-    conn = sqlite3.connect(DB_PATH)
+    path_db = db_path or DB_PATH
+    source_id = resolve_source_id(version, db_path=path_db)
+    conn = sqlite3.connect(path_db)
     cursor = conn.cursor()
 
     try:
@@ -136,9 +153,9 @@ def get_document(path: str) -> Optional[Dict]:
                 name, title, category, subcategory, doc_type, path,
                 origin, location, content, metadata, version
             FROM prestashop_docs
-            WHERE path = ?
+            WHERE path = ? AND source_id = ?
         """,
-            (path,),
+            (path, source_id),
         )
 
         row = cursor.fetchone()
@@ -164,7 +181,11 @@ def get_document(path: str) -> Optional[Dict]:
 
 
 def list_documents(
-    doc_type: Optional[str] = None, category: Optional[str] = None, limit: int = 50
+    doc_type: Optional[str] = None,
+    category: Optional[str] = None,
+    limit: int = 50,
+    version: Optional[str] = None,
+    db_path: Optional[Path] = None,
 ) -> List[Dict]:
     """List documents with optional filters.
 
@@ -172,16 +193,20 @@ def list_documents(
         doc_type: Filter by document type
         category: Filter by category
         limit: Maximum number of results
+        version: Upstream branch label; None uses default indexed branch
+        db_path: Optional SQLite path
 
     Returns:
         List of documents (summary only)
     """
-    conn = sqlite3.connect(DB_PATH)
+    path_db = db_path or DB_PATH
+    source_id = resolve_source_id(version, db_path=path_db)
+    conn = sqlite3.connect(path_db)
     cursor = conn.cursor()
 
     # Build WHERE clause
-    filters = []
-    params = []
+    filters = ["source_id = ?"]
+    params: List = [source_id]
 
     if doc_type:
         filters.append("doc_type = ?")
@@ -191,9 +216,7 @@ def list_documents(
         filters.append("category = ?")
         params.append(category)
 
-    where_clause = ""
-    if filters:
-        where_clause = f"WHERE {' AND '.join(filters)}"
+    where_clause = f"WHERE {' AND '.join(filters)}"
 
     query_sql = f"""
         SELECT
@@ -228,45 +251,101 @@ def list_documents(
         conn.close()
 
 
-def get_stats() -> Dict:
+def get_stats(
+    version: Optional[str] = None,
+    db_path: Optional[Path] = None,
+) -> Dict:
     """Get documentation statistics.
+
+    Args:
+        version: Scope stats to one upstream branch; None aggregates all sources
+        db_path: Optional SQLite path
 
     Returns:
         Statistics about indexed documentation
     """
-    conn = sqlite3.connect(DB_PATH)
+    path_db = db_path or DB_PATH
+    conn = sqlite3.connect(path_db)
     cursor = conn.cursor()
 
     try:
-        # Total documents
-        cursor.execute("SELECT COUNT(*) FROM prestashop_docs")
+        source_filter = ""
+        params: List = []
+        if version is not None:
+            sid = resolve_source_id(version, db_path=path_db)
+            source_filter = "WHERE source_id = ?"
+            params = [sid]
+
+        cursor.execute(
+            f"SELECT COUNT(*) FROM prestashop_docs {source_filter}",
+            params,
+        )
         total_docs = cursor.fetchone()[0]
 
-        # By document type
-        cursor.execute("""
+        cursor.execute(
+            f"""
             SELECT doc_type, COUNT(*) as count
             FROM prestashop_docs
+            {source_filter}
             GROUP BY doc_type
             ORDER BY count DESC
-        """)
+            """,
+            params,
+        )
         by_type = {row[0]: row[1] for row in cursor.fetchall()}
 
-        # By category
-        cursor.execute("""
+        cursor.execute(
+            f"""
             SELECT category, COUNT(*) as count
             FROM prestashop_docs
+            {source_filter}
             GROUP BY category
             ORDER BY count DESC
-        """)
+            """,
+            params,
+        )
         by_category = {row[0]: row[1] for row in cursor.fetchall()}
 
-        # Domain references
-        cursor.execute("SELECT COUNT(*) FROM domain_references")
+        dr_filter = ""
+        dr_params: List = list(params)
+        if version is not None:
+            dr_filter = """
+            WHERE EXISTS (
+              SELECT 1 FROM prestashop_docs d
+              WHERE d.id = domain_references.doc_id AND d.source_id = ?
+            )
+            """
+        cursor.execute(
+            f"SELECT COUNT(*) FROM domain_references {dr_filter}",
+            dr_params,
+        )
         domain_refs = cursor.fetchone()[0]
 
-        # Components
-        cursor.execute("SELECT COUNT(*) FROM components")
+        comp_filter = ""
+        comp_params: List = list(params)
+        if version is not None:
+            comp_filter = """
+            WHERE EXISTS (
+              SELECT 1 FROM prestashop_docs d
+              WHERE d.id = components.doc_id AND d.source_id = ?
+            )
+            """
+        cursor.execute(
+            f"SELECT COUNT(*) FROM components {comp_filter}",
+            comp_params,
+        )
         components = cursor.fetchone()[0]
+
+        cursor.execute(
+            """
+            SELECT ds.version, COUNT(d.id) AS c
+            FROM doc_sources ds
+            LEFT JOIN prestashop_docs d ON d.source_id = ds.id
+            GROUP BY ds.id
+            ORDER BY ds.version
+            """
+        )
+        per_source = {row[0]: row[1] for row in cursor.fetchall()}
 
         return {
             "total_documents": total_docs,
@@ -274,7 +353,38 @@ def get_stats() -> Dict:
             "by_category": by_category,
             "domain_references": domain_refs,
             "components": components,
+            "per_source_documents": per_source,
         }
 
+    finally:
+        conn.close()
+
+
+def list_available_doc_sources(db_path: Optional[Path] = None) -> List[Dict]:
+    """Rows from doc_sources with document counts (for MCP meta tool)."""
+    path_db = db_path or DB_PATH
+    conn = sqlite3.connect(path_db)
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            SELECT ds.version, ds.label, ds.is_default, ds.head_sha,
+                   COUNT(d.id) AS doc_count
+            FROM doc_sources ds
+            LEFT JOIN prestashop_docs d ON d.source_id = ds.id
+            GROUP BY ds.id
+            ORDER BY ds.version
+            """
+        )
+        return [
+            {
+                "version": row[0],
+                "label": row[1],
+                "is_default": bool(row[2]),
+                "head_sha": row[3],
+                "doc_count": row[4],
+            }
+            for row in cursor.fetchall()
+        ]
     finally:
         conn.close()

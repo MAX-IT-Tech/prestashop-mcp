@@ -181,6 +181,10 @@ answer_*.py
 !tests/test_search_v2.py
 !tests/test_ingest_hooks_search.py
 !tests/test_server_search_tools.py
+!tests/test_migrations_multi_version.py
+!tests/test_source_manager.py
+!tests/test_version_resolver.py
+!tests/test_multi_version_e2e.py
 
 # Meta documentation (should be in archive/)
 *_CHECKLIST.md

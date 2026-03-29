@@ -11,53 +11,39 @@ os.environ.setdefault(
 
 
 def _seed_database(db_path: Path) -> None:
+    """Create a migrated DB with an indexed ``8.x`` source (default) for tool queries."""
+    from prestashop_mcp import config, ingest_v2
+    from prestashop_mcp.migrations import apply_migrations
+
+    prev_cfg = config.DB_PATH
+    prev_v2 = ingest_v2.DB_PATH
+    config.DB_PATH = db_path
+    ingest_v2.DB_PATH = db_path
+    try:
+        ingest_v2.create_database_v2()
+        ingest_v2.migrate_database()
+        conn = sqlite3.connect(db_path)
+        apply_migrations(conn)
+        conn.commit()
+        conn.close()
+    finally:
+        config.DB_PATH = prev_cfg
+        ingest_v2.DB_PATH = prev_v2
+
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
-    cursor.execute("""
-        CREATE TABLE prestashop_docs (
-            id INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            title TEXT NOT NULL,
-            category TEXT NOT NULL,
-            subcategory TEXT,
-            doc_type TEXT NOT NULL,
-            path TEXT NOT NULL,
-            origin TEXT,
-            location TEXT,
-            content TEXT NOT NULL,
-            metadata TEXT,
-            version TEXT
-        )
-    """)
-
-    cursor.execute("""
-        CREATE VIRTUAL TABLE prestashop_docs_fts USING fts5(
-            name, title, category, subcategory, doc_type, origin, location, content,
-            content='prestashop_docs',
-            content_rowid='id',
-            tokenize='porter unicode61'
-        )
-    """)
-
-    cursor.execute("""
-        CREATE TABLE hooks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
-            type TEXT NOT NULL,
-            origin TEXT NOT NULL,
-            locations TEXT NOT NULL,
-            description TEXT,
-            aliases TEXT,
-            github_refs TEXT,
-            code_examples TEXT,
-            doc_id INTEGER
-        )
-    """)
+    cursor.execute("UPDATE doc_sources SET is_default = 0")
+    cursor.execute(
+        """
+        INSERT INTO doc_sources (version, label, is_default, head_sha)
+        VALUES ('8.x', '8.x', 1, 'testsha')
+        """
+    )
+    source_8 = cursor.lastrowid
 
     docs = [
         (
-            1,
             "theme-yml-guide",
             "Theme configuration",
             "themes",
@@ -69,9 +55,9 @@ def _seed_database(db_path: Path) -> None:
             "Configure theme.yml for parent child theme setup.",
             json.dumps({"tags": ["theme", "yml"]}),
             "8",
+            source_8,
         ),
         (
-            2,
             "display-header-hook",
             "displayHeader hook",
             "hooks",
@@ -83,12 +69,14 @@ def _seed_database(db_path: Path) -> None:
             "Hook displayHeader is called to render front office assets.",
             json.dumps({}),
             "8",
+            source_8,
         ),
     ]
     cursor.executemany(
         """
         INSERT INTO prestashop_docs (
-            id, name, title, category, subcategory, doc_type, path, origin, location, content, metadata, version
+            name, title, category, subcategory, doc_type, path, origin, location,
+            content, metadata, version, source_id
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         docs,
@@ -105,10 +93,12 @@ def _seed_database(db_path: Path) -> None:
     cursor.execute(
         """
         INSERT INTO hooks (
-            name, type, origin, locations, description, aliases, github_refs, code_examples, doc_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            source_id, name, type, origin, locations, description, aliases, github_refs,
+            code_examples, doc_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
+            source_8,
             "displayHeader",
             "display",
             "core",
