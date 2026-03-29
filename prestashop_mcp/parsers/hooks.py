@@ -4,10 +4,8 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
-import yaml
-
+from ..config import DOC_TYPES, DOCS_PATH
 from .base_parser import BaseParser
-from ..config import DOCS_PATH, DOC_TYPES
 
 
 class HookParser(BaseParser):

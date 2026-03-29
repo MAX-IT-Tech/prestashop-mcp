@@ -2,6 +2,24 @@
 
 import os
 from pathlib import Path
+from typing import Tuple
+
+# Official PrestaShop documentation repository (read-only indexing).
+OFFICIAL_DOCS_REPO = os.getenv(
+    "PRESTASHOP_OFFICIAL_REPO", "https://github.com/PrestaShop/docs.git"
+)
+
+# Branches we index (product order: newest first for default selection).
+KNOWN_BRANCHES: Tuple[str, ...] = tuple(
+    b.strip()
+    for b in os.getenv("PRESTASHOP_KNOWN_BRANCHES", "9.x,8.x,1.7.x").split(",")
+    if b.strip()
+)
+
+# Shallow clones live under this directory (one subfolder per branch name).
+_default_repos_base = Path.home() / ".mcp" / "prestashop-docs-repos"
+REPOS_BASE_DIR = Path(os.getenv("PRESTASHOP_REPOS_BASE_DIR", str(_default_repos_base)))
+REPOS_BASE_DIR.mkdir(parents=True, exist_ok=True)
 
 # Database path - where the SQLite database will be stored
 DB_PATH = Path.home() / ".mcp" / "prestashop-docs" / "database.db"
@@ -36,10 +54,11 @@ else:
 # Validation - warn if docs not found
 if not DOCS_PATH.exists():
     import warnings
+
     warnings.warn(
         f"PrestaShop documentation not found at {DOCS_PATH}. "
         f"Please clone: git clone https://github.com/PrestaShop/docs.git {DOCS_PATH}",
-        UserWarning
+        UserWarning,
     )
 
 # Documentation categories (top-level folders in prestashop-docs)
@@ -60,14 +79,14 @@ CATEGORIES = {
 
 # Document types for classification
 DOC_TYPES = {
-    "hook": "hook",              # Structured hook documentation
-    "reference": "reference",    # Command/query references with includes
-    "tutorial": "tutorial",      # How-to guides and tutorials
-    "guide": "guide",           # Installation, deployment, configuration guides
-    "faq": "faq",               # Frequently asked questions
-    "api": "api",               # API documentation (webservice, admin-api)
-    "component": "component",   # Component reference (forms, grids, etc.)
-    "general": "general",       # General documentation
+    "hook": "hook",  # Structured hook documentation
+    "reference": "reference",  # Command/query references with includes
+    "tutorial": "tutorial",  # How-to guides and tutorials
+    "guide": "guide",  # Installation, deployment, configuration guides
+    "faq": "faq",  # Frequently asked questions
+    "api": "api",  # API documentation (webservice, admin-api)
+    "component": "component",  # Component reference (forms, grids, etc.)
+    "general": "general",  # General documentation
 }
 
 # Hook-specific configuration (backward compatibility)
@@ -87,11 +106,11 @@ SPECIAL_PATHS = {
 # Indexing configuration
 INDEXING_CONFIG = {
     "skip_patterns": [
-        "**/img/**",           # Skip image directories
-        "**/_partials/**",     # Partials are included by other files
-        "**/.github/**",       # Skip GitHub workflows
+        "**/img/**",  # Skip image directories
+        "**/_partials/**",  # Partials are included by other files
+        "**/.github/**",  # Skip GitHub workflows
         "**/node_modules/**",  # Skip dependencies
     ],
     "max_file_size": 5 * 1024 * 1024,  # 5 MB max per file
-    "batch_size": 100,                  # Process files in batches
+    "batch_size": 100,  # Process files in batches
 }

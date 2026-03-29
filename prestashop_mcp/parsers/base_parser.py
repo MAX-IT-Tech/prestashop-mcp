@@ -168,7 +168,7 @@ class BaseParser(ABC):
             return "Untitled"
 
         # Remove markdown formatting
-        title = re.sub(r'[*_`]', '', title)
+        title = re.sub(r"[*_`]", "", title)
         # Remove extra whitespace
         title = " ".join(title.split())
         return title

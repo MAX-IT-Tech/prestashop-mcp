@@ -71,7 +71,11 @@ class GuideParser(BaseParser):
 
             # Check if it's a guide
             for keyword in self.GUIDE_KEYWORDS:
-                if keyword in title or keyword in menu_title or keyword in path_str.lower():
+                if (
+                    keyword in title
+                    or keyword in menu_title
+                    or keyword in path_str.lower()
+                ):
                     return True
 
             # Files in basics/installation/ are almost always guides
@@ -83,7 +87,10 @@ class GuideParser(BaseParser):
                 return True
 
             # Files in testing/ about setup are guides
-            if "testing" in path_str and any(kw in path_str.lower() for kw in ["setup", "installation", "configuration"]):
+            if "testing" in path_str and any(
+                kw in path_str.lower()
+                for kw in ["setup", "installation", "configuration"]
+            ):
                 return True
 
         return False
@@ -195,7 +202,12 @@ class GuideParser(BaseParser):
         for line in lines:
             stripped = line.strip()
             # Stop at headers, code blocks, or lists
-            if stripped.startswith("#") or stripped.startswith("```") or stripped.startswith("-") or stripped.startswith("*"):
+            if (
+                stripped.startswith("#")
+                or stripped.startswith("```")
+                or stripped.startswith("-")
+                or stripped.startswith("*")
+            ):
                 if description_lines:  # Only break if we already have content
                     break
                 else:
@@ -257,7 +269,11 @@ class GuideParser(BaseParser):
             stripped = line.strip()
 
             # Check for prerequisite headers
-            if re.match(r"^#{2,4}\s+(prerequisite|requirements|before you begin)", stripped, re.IGNORECASE):
+            if re.match(
+                r"^#{2,4}\s+(prerequisite|requirements|before you begin)",
+                stripped,
+                re.IGNORECASE,
+            ):
                 in_prereq_section = True
                 continue
 
